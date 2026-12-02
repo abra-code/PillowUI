@@ -4,3 +4,6 @@
 # Generated plugin parameter JSON files (created at runtime, cleaned up on exit)
 plugins/*_params.json
 !plugins/empty_params.json
+
+# Private notes and platform-check scripts
+Private/

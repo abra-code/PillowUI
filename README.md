@@ -107,8 +107,8 @@ Plugins live in the `plugins/` directory. Each plugin is a Python module exporti
 
 - `PLUGIN_NAME` — display name
 - `PLUGIN_PARAMS` — list of parameter definitions (type, default, min/max, label)
-- `transform(image, params)` — receives a PIL Image and returns the transformed Image
-- `export_code(params)` / `export_imports()` — for standalone script generation
+- `transform(image, params)` — receives a PIL Image and returns the transformed Image. Export copies this function's source alone into the generated script, so it must be self-contained: imports inside the function, no calls to other functions of the plugin module.
+- `export_code(params)` / `export_imports()` — older per-plugin export hooks; the current Export does not call them
 
 Plugins are discovered at launch by scanning `plugins/` for `.py` files (excluding `_`-prefixed). The app loads them via `importlib` and registers any module that has both `PLUGIN_NAME` and `transform`.
 
