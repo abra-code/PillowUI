@@ -9,18 +9,18 @@ PLUGIN_PARAMS = [
 ]
 
 
-def _get_font(size):
-    from PIL import ImageFont
-    for name in ("Helvetica", "Arial", "DejaVuSans"):
-        try:
-            return ImageFont.truetype(name, size)
-        except (OSError, IOError):
-            continue
-    return ImageFont.load_default(size=size)
-
-
 def transform(image, params):
-    from PIL import Image, ImageDraw
+    from PIL import Image, ImageDraw, ImageFont
+
+    # Inside transform because the exporter copies only this function into
+    # the standalone script.
+    def _get_font(size):
+        for name in ("Helvetica", "Arial", "DejaVuSans"):
+            try:
+                return ImageFont.truetype(name, size)
+            except (OSError, IOError):
+                continue
+        return ImageFont.load_default(size=size)
 
     text = params.get("text", "Sample")
     if not text:
