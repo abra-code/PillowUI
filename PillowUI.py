@@ -949,6 +949,36 @@ def on_pipeline_selection_changed(ctx):
     update_toolbar_buttons(state)
 
 
+def _write_script(path, script):
+    """Write an exported script as UTF-8 and make it executable.
+
+    The text goes to a temporary file in the same folder that replaces path only once it
+    is complete, so a failed export never leaves a cut script over a good one. The mode
+    is the existing file's (or the usual one for a new file) plus execute: for the owner
+    always, for group and others only where they can already read.
+    """
+    try:
+        mode = os.stat(path).st_mode & 0o777
+    except FileNotFoundError:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o666 & ~umask
+    mode |= 0o100 | ((mode & 0o044) >> 2)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)),
+                               prefix=".pillowui-export-", suffix=".py")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(script)
+            os.fchmod(f.fileno(), mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _export_pipeline(state):
     """Ask for a file name and write the pipeline script there."""
     try:
@@ -970,9 +1000,7 @@ def _export_pipeline(state):
     if not path:
         return
     try:
-        with open(path, "w") as f:
-            f.write(script)
-        os.chmod(path, 0o755)
+        _write_script(path, script)
     except Exception as e:
         print(f"Failed to export: {e}", file=sys.stderr)
 
