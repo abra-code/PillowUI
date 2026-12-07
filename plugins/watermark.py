@@ -9,18 +9,59 @@ PLUGIN_PARAMS = [
 ]
 
 
-def transform(image, params):
+def transform(image, params, _fonts={}):
+    import os
+    import sys
     from PIL import Image, ImageDraw, ImageFont
 
     # Inside transform because the exporter copies only this function into
-    # the standalone script.
+    # the standalone script, which may run on macOS, Windows or Linux.
+    # Fonts are opened by absolute path in the system font folders only, so
+    # a font file of the same name in the current folder is never loaded in
+    # their place. The default argument _fonts keeps the chosen path and one
+    # loaded font per size across calls (and across the exporter's rename of
+    # this function).
+    def _system_font_paths():
+        if sys.platform == "darwin":
+            return ["/System/Library/Fonts/Helvetica.ttc",
+                    "/System/Library/Fonts/Supplemental/Arial.ttf"]
+        if sys.platform == "win32":
+            fonts_dir = os.path.join(os.environ.get("WINDIR") or "C:\\Windows", "Fonts")
+            return [os.path.join(fonts_dir, "arial.ttf"),
+                    os.path.join(fonts_dir, "segoeui.ttf")]
+        # Linux and other Unix systems: the folder inside the font folder
+        # differs by distribution, so look for the file names. Liberation
+        # Sans has the same letter widths as Arial.
+        wanted = ["LiberationSans-Regular.ttf", "DejaVuSans.ttf",
+                  "NotoSans-Regular.ttf", "Cantarell-VF.otf",
+                  "AdwaitaSans-Regular.ttf"]
+        found = {}
+        for top in ("/usr/share/fonts", "/usr/local/share/fonts"):
+            for folder, _dirs, files in os.walk(top):
+                for name in files:
+                    if name in wanted and name not in found:
+                        found[name] = os.path.join(folder, name)
+        return [found[name] for name in wanted if name in found]
+
     def _get_font(size):
-        for name in ("Helvetica", "Arial", "DejaVuSans"):
+        font = _fonts.get(size)
+        if font is not None:
+            return font
+        if "paths" not in _fonts:
+            _fonts["paths"] = _system_font_paths()
+        for path in _fonts["paths"]:
             try:
-                return ImageFont.truetype(name, size)
-            except (OSError, IOError):
+                # FreeTypeFont, not truetype: when a path fails to open,
+                # truetype retries its bare file name in other font folders,
+                # the user's own among them.
+                font = ImageFont.FreeTypeFont(path, size)
+                break
+            except OSError:
                 continue
-        return ImageFont.load_default(size=size)
+        else:
+            font = ImageFont.load_default(size=size)
+        _fonts[size] = font
+        return font
 
     text = params.get("text", "Sample")
     if not text:
