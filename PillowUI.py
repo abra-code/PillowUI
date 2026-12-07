@@ -711,7 +711,7 @@ def _init_window(window):
     return state
 
 
-def create_window(title="PillowUI", pipeline_path=None, image_path=None):
+def create_window(title="PillowUI", pipeline_path=None, image_path=None, alert_on_image_error=False):
     """Create a new PillowUI window, optionally with a pipeline and/or image."""
     json_path = os.path.join(SCRIPT_DIR, "PillowUI.json")
     window = app.load_and_present_window(json_path, title=title)
@@ -736,17 +736,47 @@ def create_window(title="PillowUI", pipeline_path=None, image_path=None):
     if image_path:
         path = os.path.abspath(image_path)
         if os.path.isfile(path):
-            try:
-                state.source_image = Image.open(path)
-                state.window.set_property(BTN_SAVE_ID, "disabled", False)
-                refresh_pipeline(state)
-                _update_quality_visibility(state)
-            except Exception as e:
-                print(f"Failed to open image: {e}", file=sys.stderr)
+            _open_source_image(state, path, show_alert=alert_on_image_error)
         else:
             print(f"Image not found: {path}", file=sys.stderr)
 
     return state
+
+
+def _open_source_image(state, path, show_alert=True):
+    """Make the image at path the window's source image and refresh the preview.
+
+    Image.open only reads the header; the pixels are decoded later, so a damaged or
+    truncated file used to fail in the pipeline after it had already replaced the
+    previous image and enabled Save. load() decodes it here, inside the try, and the
+    window takes the image only when that worked. On failure the previous image stays.
+    """
+    def report(title, e):
+        message = f"{os.path.basename(path)}: {e}"
+        if show_alert:
+            app.alert(title=title, message=message, style="warning", buttons=["OK"])
+        else:
+            print(f"{title}: {message}", file=sys.stderr)
+
+    img = None
+    try:
+        img = Image.open(path)
+        img.load()
+    except Exception as e:
+        if img is not None:
+            img.close()
+        report("Cannot Open Image", e)
+        return False
+    state.source_image = img
+    state.window.set_property(BTN_SAVE_ID, "disabled", False)
+    _update_quality_visibility(state)
+    # The image itself is good, but the preview can still fail, for example
+    # a CMYK JPEG cannot be written as the preview PNG.
+    try:
+        refresh_pipeline(state)
+    except Exception as e:
+        report("Cannot Show Preview", e)
+    return True
 
 
 # --- Action Handlers ---
@@ -763,14 +793,7 @@ def on_image_open(ctx):
     )
     if not paths:
         return
-    try:
-        state.source_image = Image.open(paths[0])
-    except Exception as e:
-        print(f"Failed to open image: {e}", file=sys.stderr)
-        return
-    state.window.set_property(BTN_SAVE_ID, "disabled", False)
-    refresh_pipeline(state)
-    _update_quality_visibility(state)
+    _open_source_image(state, paths[0])
 
 
 @app.action("image.save")
@@ -1093,16 +1116,9 @@ def on_file_open_image(ctx):
     state = _get_state(ctx)
     if state is not None:
         # Open in the front window
-        try:
-            state.source_image = Image.open(paths[0])
-        except Exception as e:
-            print(f"Failed to open image: {e}", file=sys.stderr)
-            return
-        state.window.set_property(BTN_SAVE_ID, "disabled", False)
-        refresh_pipeline(state)
-        _update_quality_visibility(state)
+        _open_source_image(state, paths[0])
     else:
-        create_window(image_path=paths[0])
+        create_window(image_path=paths[0], alert_on_image_error=True)
 
 
 @app.action("file.import_pipeline")
