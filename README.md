@@ -116,7 +116,7 @@ Plugins are discovered at launch by scanning `plugins/` for `.py` files (excludi
 
 Plugin parameter UIs are generated at runtime from `PLUGIN_PARAMS` definitions:
 
-1. **ActionUI JSON generation** — At launch, `generate_plugin_params_json()` converts each plugin's `PLUGIN_PARAMS` into an ActionUI JSON layout file (`{plugin}_params.json`). Float params become `[Label | Slider | TextField]` rows; bool params become Toggles. These files are written to `plugins/` and cleaned up on exit.
+1. **ActionUI JSON generation** — At launch, `generate_plugin_params_json()` converts each plugin's `PLUGIN_PARAMS` into an ActionUI JSON layout file (`{plugin}_params.json`). Float params become `[Label | Slider | TextField]` rows; bool params become Toggles. These files, and the preview images, are written to a private temporary folder created for each run and removed on quit.
 
 2. **ActionUI LoadableView** — The main window JSON contains a `LoadableView` (a container that loads its content from a JSON file at runtime). When the user selects a pipeline step, the app points the LoadableView at that plugin's generated JSON file via `set_string()`. ActionUI parses the JSON and renders native SwiftUI controls.
 

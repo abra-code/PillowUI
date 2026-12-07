@@ -8,6 +8,7 @@ import pprint
 import re
 import sys
 import importlib.util
+import shutil
 import tempfile
 
 import actionui
@@ -54,6 +55,19 @@ app = actionui.Application(name="PillowUI", icon=ICON_PATH)
 plugin_registry = []  # [module, ...]
 plugin_names = []     # [name, ...]
 plugin_json_paths = {}  # {module: absolute_path_to_params_json}
+
+# One private folder per process for the files the app generates (the plug-in parameter
+# JSON and the preview images). Nothing is written into plugins/, so the app runs from a
+# read-only or root-owned folder, two running copies do not overwrite each other's files,
+# and a killed app leaves nothing in the source folder. Removed at quit.
+_runtime_dir = None
+
+
+def runtime_dir():
+    global _runtime_dir
+    if _runtime_dir is None:
+        _runtime_dir = tempfile.mkdtemp(prefix="pillowui_")
+    return _runtime_dir
 
 # Output format support (populated at launch by _build_format_list)
 _QUALITY_FORMATS = {"JPEG", "WEBP", "AVIF", "HEIF"}
@@ -328,7 +342,7 @@ def generate_all_plugin_json():
     for mod in plugin_registry:
         json_dict = generate_plugin_params_json(mod)
         mod_name = mod.__name__
-        json_path = os.path.join(PLUGINS_DIR, f"{mod_name}_params.json")
+        json_path = os.path.join(runtime_dir(), f"{mod_name}_params.json")
         with open(json_path, "w") as f:
             json.dump(json_dict, f, indent=2)
         plugin_json_paths[mod] = json_path
@@ -358,7 +372,7 @@ def update_preview(state):
         state.window.set_string(PREVIEW_IMAGE_ID, "photo")
         return
     if state.preview_temp_path is None:
-        fd, state.preview_temp_path = tempfile.mkstemp(suffix=".png", prefix="pillowui_")
+        fd, state.preview_temp_path = tempfile.mkstemp(suffix=".png", prefix="preview_", dir=runtime_dir())
         os.close(fd)
     state.processed_image.save(state.preview_temp_path, "PNG")
     state.window.set_string(PREVIEW_IMAGE_ID, state.preview_temp_path)
@@ -1320,12 +1334,8 @@ def on_launch():
 def on_terminate():
     for state in _window_states.values():
         state.cleanup()
-    for path in plugin_json_paths.values():
-        try:
-            if os.path.exists(path):
-                os.unlink(path)
-        except OSError:
-            pass
+    if _runtime_dir is not None:
+        shutil.rmtree(_runtime_dir, ignore_errors=True)
 
 
 # --- Entry Point ---
