@@ -57,6 +57,8 @@ The pipeline is an ordered list of steps. Each step references a plugin module w
 
 **Import** lets you load a previously exported `.py` pipeline back into PillowUI. All steps, parameter values, output format, and quality settings are restored, so you can review, tweak, and re-export the pipeline.
 
+An exported pipeline is a Python program, and **Import** loads it by running it. Import only a script you would run yourself: one you exported, or one you have read.
+
 ## Included Plugins
 
 - **Auto Contrast** — Normalize image contrast automatically
@@ -111,6 +113,8 @@ Plugins live in the `plugins/` directory. Each plugin is a Python module exporti
 - `export_code(params)` / `export_imports()` — older per-plugin export hooks; the current Export does not call them
 
 Plugins are discovered at launch by scanning `plugins/` for `.py` files (excluding `_`-prefixed). The app loads them via `importlib` and registers any module that has both `PLUGIN_NAME` and `transform`.
+
+A plugin is a Python program too: every plugin file found in `plugins/` runs when the app starts, with everything your account may do. Add only plugins whose code you trust.
 
 ### Dynamically Loaded Plugin Settings
 
