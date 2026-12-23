@@ -57,7 +57,7 @@ The pipeline is an ordered list of steps. Each step references a plugin module w
 
 **Import** lets you load a previously exported `.py` pipeline back into PillowUI. All steps, parameter values, output format, and quality settings are restored, so you can review, tweak, and re-export the pipeline.
 
-An exported pipeline is a Python program, and **Import** loads it by running it. Import only a script you would run yourself: one you exported, or one you have read.
+An exported pipeline is a Python program, but **Import** does not run it: it reads the three values the exporter wrote at the top of the script (`PIPELINE`, `OUTPUT_FORMAT`, `OUTPUT_QUALITY`) as plain data and ignores everything else, so importing a script from someone else runs none of its code. A script edited so that one of these is computed, not written out, is refused. Running an exported script yourself (`python3 pillow_pipeline.py ...`) is another matter: run only one you exported, or one you have read.
 
 ## Included Plugins
 

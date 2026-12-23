@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """PillowUI — Image Transformation Pipeline Builder"""
 
+import ast
 import json
 import math
 import os
@@ -650,55 +651,197 @@ if __name__ == "__main__":
     return script
 
 
-def import_pipeline_into(state, path):
-    """Import a previously exported pipeline script into a window state."""
-    spec = importlib.util.spec_from_file_location("_imported_pipeline", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+# An exported pipeline script is a few kilobytes, and all the plugins' code together is
+# about 35. The limit is this low because the parser of older Pythons (3.9) can crash, not
+# raise, on a crafted file of a few hundred kilobytes.
+_PIPELINE_FILE_LIMIT = 128 * 1024
+_PIPELINE_NAMES = ("PIPELINE", "OUTPUT_FORMAT", "OUTPUT_QUALITY")
 
-    imported = getattr(mod, "PIPELINE", None)
+
+def read_pipeline_values(path):
+    """Return the PIPELINE, OUTPUT_FORMAT and OUTPUT_QUALITY values of a pipeline script.
+
+    The file is parsed and never run. Only top-level assignments of plain values
+    (numbers, text, True, False, None, and lists, tuples and dictionaries of them) to
+    these three names are read, which is how the exporter writes them. So importing a
+    script from anywhere runs none of its code; running the script itself is another
+    matter. Returns a dictionary with the names found. Raises ValueError when the file
+    cannot be read this way.
+    """
+    # Opening a named pipe would wait for a writer and freeze the window.
+    if not os.path.isfile(path):
+        raise ValueError("there is no regular file at this path")
+    with open(path, "rb") as handle:
+        data = handle.read(_PIPELINE_FILE_LIMIT + 1)
+    if len(data) > _PIPELINE_FILE_LIMIT:
+        raise ValueError("the file is too large to be a pipeline script")
+    try:
+        tree = ast.parse(data, filename=os.path.basename(path))
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as e:
+        raise ValueError(f"the file is not a Python script: {e}") from None
+    values = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            target = node.target
+        else:
+            continue
+        if not isinstance(target, ast.Name) or target.id not in _PIPELINE_NAMES:
+            continue
+        name = target.id
+        if name in values:
+            raise ValueError(f"{name} is set more than once")
+        try:
+            values[name] = ast.literal_eval(node.value)
+        except (ValueError, TypeError, SyntaxError, RecursionError, MemoryError):
+            raise ValueError(
+                f"{name} is not written as a plain value, and Import does not run the script to work it out"
+            ) from None
+    return values
+
+
+def _check_control_values(plugin_mod, params, where):
+    """Raise ValueError unless the plugin's parameter controls can show these values.
+
+    Found out later, in _sync_param_values, a bad one would stop the window update
+    half way, with the pipeline already replaced.
+    """
+    for pdef in getattr(plugin_mod, "PLUGIN_PARAMS", []):
+        name = pdef["name"]
+        if name not in params:
+            continue
+        value = params[name]
+        if pdef["type"] == "float":
+            if isinstance(value, str):
+                raise ValueError(f"{where}, parameter {name!r}: the value is not a number")
+            try:
+                float(value)
+            except OverflowError:
+                raise ValueError(f"{where}, parameter {name!r}: the number is too large") from None
+        elif pdef["type"] == "string":
+            try:
+                str(value).encode("utf-8")
+            except ValueError:
+                raise ValueError(f"{where}, parameter {name!r}: the text cannot be shown") from None
+
+
+def _held_to_controls(plugin_mod, params, where):
+    """Return params with each number held to the range of its control.
+
+    The parameter's text field does the same to what is typed (on_dynamic_param_changed);
+    without it a file could ask a plugin for a scale of a million percent.
+    """
+    held = dict(params)
+    for pdef in getattr(plugin_mod, "PLUGIN_PARAMS", []):
+        name = pdef["name"]
+        if pdef["type"] != "float" or name not in held or isinstance(held[name], bool):
+            continue
+        low, high = pdef.get("min", 0.0), pdef.get("max", 1.0)
+        value = held[name]
+        if value < low or value > high:
+            held[name] = max(low, min(high, value))
+            print(f"{where}, parameter {name!r}: {value} is outside {low} to {high}, using {held[name]}",
+                  file=sys.stderr)
+    return held
+
+
+def import_pipeline_into(state, path):
+    """Import a previously exported pipeline script into a window state.
+
+    The script's values are read without running it (read_pipeline_values) and
+    checked; nothing in `state` changes unless all of them passed. Returns False when
+    the file holds no pipeline. Raises ValueError, naming the step, for a file that
+    cannot be imported.
+    """
+    values = read_pipeline_values(path)
+    imported = values.get("PIPELINE")
     if not imported:
         print("No PIPELINE found in script", file=sys.stderr)
         return False
+    if not isinstance(imported, list):
+        raise ValueError("PIPELINE is not a list of steps")
 
     # Build name -> plugin module lookup
     name_to_plugin = {m.PLUGIN_NAME: m for m in plugin_registry}
 
     new_pipeline = []
-    for step_data in imported:
+    for position, step_data in enumerate(imported, start=1):
+        if not isinstance(step_data, dict) or type(step_data.get("plugin")) is not str:
+            raise ValueError(f"Step {position}: not a step with a plugin name")
         name = step_data["plugin"]
+        where = f'Step {position} ("{name}")'
         params = step_data.get("params", {})
+        if not isinstance(params, dict):
+            raise ValueError(f"{where}: the parameters are not a dictionary")
+        # The same plain types the exporter writes, so what was imported can be
+        # exported again, and a plugin is handed nothing else.
+        for key, value in params.items():
+            if type(key) is not str:
+                raise ValueError(f"{where}: a parameter name is not text")
+            _check_export_value(value, f"{where}, parameter {key!r}")
         plugin_mod = name_to_plugin.get(name)
         if plugin_mod is None:
             print(f"Plugin '{name}' not found, skipping", file=sys.stderr)
             continue
+        _check_control_values(plugin_mod, params, where)
         # Merge imported params over defaults (handles new params added later)
         merged = get_default_params(plugin_mod)
-        merged.update(params)
+        merged.update(_held_to_controls(plugin_mod, params, where))
         new_pipeline.append({
             "plugin": plugin_mod,
             "params": merged,
             "enabled": True,
         })
 
-    state.pipeline = new_pipeline
-
-    # Restore output format settings if present
-    imported_fmt = getattr(mod, "OUTPUT_FORMAT", None)
+    # Output format settings, if present
+    new_format = None
+    imported_fmt = values.get("OUTPUT_FORMAT")
     if imported_fmt:
-        checked_fmt = _checked_output_format(imported_fmt)
-        if checked_fmt is None:
+        new_format = _checked_output_format(imported_fmt)
+        if new_format is None:
             print("OUTPUT_FORMAT is not a format name, using original", file=sys.stderr)
-            checked_fmt = "original"
-        elif checked_fmt != "original" and checked_fmt not in Image.SAVE:
-            print(f"Output format {checked_fmt} cannot be saved on this machine",
+            new_format = "original"
+        elif new_format != "original" and new_format not in Image.SAVE:
+            print(f"Output format {new_format} cannot be saved on this machine",
                   file=sys.stderr)
-        state.output_format = checked_fmt
-    imported_quality = getattr(mod, "OUTPUT_QUALITY", None)
+    new_quality = None
+    imported_quality = values.get("OUTPUT_QUALITY")
     if imported_quality is not None:
-        state.output_quality = int(imported_quality)
+        plain_number = type(imported_quality) is int or (
+            type(imported_quality) is float and math.isfinite(imported_quality))
+        if plain_number:
+            new_quality = max(1, min(100, int(imported_quality)))
+        else:
+            print("OUTPUT_QUALITY is not a number, keeping the current quality", file=sys.stderr)
+
+    state.pipeline = new_pipeline
+    if new_format is not None:
+        state.output_format = new_format
+    if new_quality is not None:
+        state.output_quality = new_quality
 
     return True
+
+
+def _alert_import_problem(message):
+    """Say why a pipeline file the person chose was not imported. The message can
+    quote the file (a step's name), so it is cut to a length an alert can show."""
+    if len(message) > 400:
+        message = message[:400] + "..."
+    # A lone surrogate, which an escape in the file can give, would keep the alert from showing.
+    message = message.encode("utf-8", "replace").decode("utf-8")
+    app.alert(title="Cannot Import Pipeline", message=message, style="warning", buttons=["OK"])
+
+
+def _refresh_after_import(state):
+    """Refresh the preview. The import has worked by now, so a preview that cannot be
+    written (a CMYK image, for example) is not reported as a failed import."""
+    try:
+        refresh_pipeline(state)
+    except Exception as e:
+        print(f"Cannot show preview: {e}", file=sys.stderr)
+        app.alert(title="Cannot Show Preview", message=str(e), style="warning", buttons=["OK"])
 
 
 # --- Window Creation ---
@@ -725,7 +868,8 @@ def _init_window(window):
     return state
 
 
-def create_window(title="PillowUI", pipeline_path=None, image_path=None, alert_on_image_error=False):
+def create_window(title="PillowUI", pipeline_path=None, image_path=None, alert_on_image_error=False,
+                  alert_on_pipeline_error=False):
     """Create a new PillowUI window, optionally with a pipeline and/or image."""
     json_path = os.path.join(SCRIPT_DIR, "PillowUI.json")
     window = app.load_and_present_window(json_path, title=title)
@@ -738,12 +882,20 @@ def create_window(title="PillowUI", pipeline_path=None, image_path=None, alert_o
     if pipeline_path:
         path = os.path.abspath(pipeline_path)
         if os.path.isfile(path):
-            if import_pipeline_into(state, path):
-                state.selected_pipeline_idx = 0 if state.pipeline else -1
-                sync_table(state)
-                show_params_for_step(state, state.selected_pipeline_idx)
-                update_toolbar_buttons(state)
-                _sync_output_controls(state)
+            # A file that cannot be imported leaves the window as it is.
+            try:
+                if import_pipeline_into(state, path):
+                    state.selected_pipeline_idx = 0 if state.pipeline else -1
+                    sync_table(state)
+                    show_params_for_step(state, state.selected_pipeline_idx)
+                    update_toolbar_buttons(state)
+                    _sync_output_controls(state)
+                elif alert_on_pipeline_error:
+                    _alert_import_problem("The file holds no pipeline.")
+            except (OSError, ValueError) as e:
+                print(f"Failed to import {path}: {e}", file=sys.stderr)
+                if alert_on_pipeline_error:
+                    _alert_import_problem(str(e))
         else:
             print(f"Pipeline not found: {path}", file=sys.stderr)
 
@@ -1055,9 +1207,12 @@ def on_pipeline_import(ctx):
             show_params_for_step(state, state.selected_pipeline_idx)
             update_toolbar_buttons(state)
             _sync_output_controls(state)
-            refresh_pipeline(state)
+            _refresh_after_import(state)
+        else:
+            _alert_import_problem("The file holds no pipeline.")
     except Exception as e:
         print(f"Failed to import: {e}", file=sys.stderr)
+        _alert_import_problem(str(e))
 
 
 @app.action("plugin.picker.changed")
@@ -1190,11 +1345,14 @@ def on_file_import_pipeline(ctx):
                 show_params_for_step(state, state.selected_pipeline_idx)
                 update_toolbar_buttons(state)
                 _sync_output_controls(state)
-                refresh_pipeline(state)
+                _refresh_after_import(state)
+            else:
+                _alert_import_problem("The file holds no pipeline.")
         except Exception as e:
             print(f"Failed to import: {e}", file=sys.stderr)
+            _alert_import_problem(str(e))
     else:
-        create_window(pipeline_path=paths[0])
+        create_window(pipeline_path=paths[0], alert_on_pipeline_error=True)
 
 
 @app.action("file.save_image")
